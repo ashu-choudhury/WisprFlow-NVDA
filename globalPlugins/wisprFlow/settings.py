@@ -5,6 +5,7 @@ Provides conditional Sign In / Sign Out controls and live API account statistics
 """
 
 import os
+import sys
 import threading
 import wx
 import gui
@@ -19,29 +20,10 @@ except (ImportError, AttributeError):
 
 from .session_store import SessionStore
 from .auth import AuthManager
+from .history_dialog import HISTORY_COMMAND, open_history
 from .updater import check_for_updates
-
-LANGUAGES = [
-    ("en", "English"),
-    ("hi", "Hindi"),
-    ("hi_en", "Hinglish (Hindi + English)"),
-    ("bn", "Bengali"),
-    ("ur", "Urdu"),
-    ("auto", "Auto-detect"),
-    ("es", "Spanish"),
-    ("fr", "French"),
-    ("de", "German"),
-    ("ar", "Arabic"),
-    ("ta", "Tamil"),
-    ("te", "Telugu"),
-    ("mr", "Marathi"),
-    ("gu", "Gujarati"),
-    ("ja", "Japanese"),
-    ("zh", "Chinese"),
-    ("pt", "Portuguese"),
-    ("ru", "Russian"),
-    ("it", "Italian"),
-]
+from .vocabulary import LANGUAGES, save_entries, saved_entries
+from .vocabulary_dialog import TITLE as DICTIONARY_TITLE, VocabularyDialog
 
 INPUT_METHODS = [
     ("paste", "Paste via Clipboard (Instant, Recommended)"),
@@ -53,6 +35,9 @@ confspec = {
     "language": "string(default=\"en\")",
     "inputMethod": "string(default=\"paste\")",
     "customVocabulary": "string(default=\"\")",
+    "vocabularyEntries": "string(default=\"\")",
+    "readFlowDictionary": "boolean(default=False)",
+    "recordHistory": "boolean(default=False)",
     "soundFeedback": "boolean(default=True)",
     "voiceFeedback": "boolean(default=True)",
     "autoCheckUpdates": "boolean(default=True)",
@@ -122,16 +107,27 @@ class WisprFlowSettingsPanel(SettingsPanel):
             wx.Choice,
             choices=langLabels
         )
+        self.langChoice.SetName("Spoken Language")
         cur_lang = config.conf.get("wisprFlow", {}).get("language", "en")
         lang_idx = next((i for i, (k, _) in enumerate(LANGUAGES) if k == cur_lang), 0)
         self.langChoice.SetSelection(lang_idx)
 
-        # 5. Custom Vocabulary (Specialized words, names, jargon)
-        self.vocabCtrl = sHelper.addLabeledControl(
-            "Custom Vocabulary (comma-separated words or names):",
-            wx.TextCtrl
-        )
-        self.vocabCtrl.SetValue(config.conf.get("wisprFlow", {}).get("customVocabulary", ""))
+        self.vocabulary_entries = saved_entries(config.conf.get("wisprFlow", {}))
+        self.vocabularyButton = sHelper.addItem(wx.Button(self, label=f"{DICTIONARY_TITLE}…"))
+        self.vocabularyButton.Bind(wx.EVT_BUTTON, self.onVocabularyClicked)
+        self.flowDictionaryCheckbox = None
+        self.recordHistoryCheckbox = None
+        if sys.platform == "win32":
+            self.flowDictionaryCheckbox = sHelper.addItem(
+                wx.CheckBox(self, label="Use the Wispr Flow desktop dictionary (read-only)")
+            )
+            self.flowDictionaryCheckbox.SetValue(config.conf.get("wisprFlow", {}).get("readFlowDictionary", False))
+            self.recordHistoryCheckbox = sHelper.addItem(
+                wx.CheckBox(self, label="Save new dictations in the add-on history")
+            )
+            self.recordHistoryCheckbox.SetValue(config.conf.get("wisprFlow", {}).get("recordHistory", False))
+            self.historyButton = sHelper.addItem(wx.Button(self, label=f"{HISTORY_COMMAND}…"))
+            self.historyButton.Bind(wx.EVT_BUTTON, self.onHistoryClicked)
 
         # 6. Sound & Voice Feedback
         self.soundCheckbox = sHelper.addItem(
@@ -250,6 +246,18 @@ class WisprFlowSettingsPanel(SettingsPanel):
             core.callLater(0, ui.message, "Account profile and statistics refreshed.")
         threading.Thread(target=_refresh, daemon=True).start()
 
+    def onVocabularyClicked(self, event):
+        with VocabularyDialog(self, self.vocabulary_entries) as dialog:
+            if dialog.ShowModal() == wx.ID_OK:
+                self.vocabulary_entries = dialog.entries
+        self.vocabularyButton.SetFocus()
+
+    def onHistoryClicked(self, event):
+        from .flow_client import FlowClient
+        open_history(self, FlowClient(self.store, self.auth), config.conf["wisprFlow"], self.vocabulary_entries,
+                     lambda entries: setattr(self, "vocabulary_entries", entries))
+        self.historyButton.SetFocus()
+
     def onRetranscribeClicked(self, event):
         wav_path = os.path.join(
             os.environ.get("APPDATA", os.path.expanduser("~")),
@@ -269,29 +277,24 @@ class WisprFlowSettingsPanel(SettingsPanel):
         def _retranscribe():
             from .flow_client import FlowClient
             from .keyboard import paste_text, type_text, set_clipboard_text
-            import time
-
             client = FlowClient(self.store, self.auth)
-            lang = config.conf.get("wisprFlow", {}).get("language", "en")
-            input_method = config.conf.get("wisprFlow", {}).get("inputMethod", "paste")
-            vocab_str = config.conf.get("wisprFlow", {}).get("customVocabulary", "")
-            custom_vocab = [w.strip() for w in vocab_str.split(",") if w.strip()] if vocab_str else None
+            settings = config.conf.get("wisprFlow", {})
+            input_method = settings.get("inputMethod", "paste")
 
             try:
-                text = client.transcribe(wav_path, language=lang, custom_vocabulary=custom_vocab)
+                text = client.transcribe_with_settings(wav_path, settings, lambda message: core.callLater(0, ui.message, message))
                 if text:
-                    if input_method == "clipboard_only":
-                        set_clipboard_text(text)
-                        time.sleep(0.08)
-                        core.callLater(0, ui.message, f"Copied to clipboard: {text}")
-                    elif input_method == "paste":
-                        paste_text(text)
-                        time.sleep(0.08)
-                        core.callLater(0, ui.message, text)
-                    else:
-                        type_text(text)
-                        time.sleep(0.08)
-                        core.callLater(0, ui.message, text)
+                    def deliver():
+                        if input_method == "clipboard_only":
+                            set_clipboard_text(text)
+                            ui.message(f"Copied to clipboard: {text}")
+                        elif input_method == "paste":
+                            paste_text(text)
+                            ui.message(text)
+                        else:
+                            type_text(text)
+                            ui.message(text)
+                    core.callLater(0, deliver)
                 else:
                     core.callLater(0, ui.message, "No speech detected in last recording.")
             except Exception as e:
@@ -305,7 +308,11 @@ class WisprFlowSettingsPanel(SettingsPanel):
 
         config.conf["wisprFlow"]["inputMethod"] = sel_input
         config.conf["wisprFlow"]["language"] = sel_lang
-        config.conf["wisprFlow"]["customVocabulary"] = self.vocabCtrl.GetValue().strip()
+        save_entries(config.conf["wisprFlow"], self.vocabulary_entries)
+        if self.flowDictionaryCheckbox is not None:
+            config.conf["wisprFlow"]["readFlowDictionary"] = self.flowDictionaryCheckbox.GetValue()
+        if self.recordHistoryCheckbox is not None:
+            config.conf["wisprFlow"]["recordHistory"] = self.recordHistoryCheckbox.GetValue()
         config.conf["wisprFlow"]["soundFeedback"] = self.soundCheckbox.GetValue()
         config.conf["wisprFlow"]["voiceFeedback"] = self.voiceCheckbox.GetValue()
         config.conf["wisprFlow"]["autoCheckUpdates"] = self.updateCheckbox.GetValue()
