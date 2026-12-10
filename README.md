@@ -54,7 +54,7 @@ This add-on connects NVDA directly to Wispr Flow's neural transcription servers 
 - **Multilingual Recognition (19+ Languages)**:  
   Full support for English, Hindi, Hinglish, Bengali, Urdu, Arabic, Spanish, French, German, Tamil, Telugu, Marathi, Gujarati, Japanese, Chinese, Portuguese, Russian, Italian, and Auto-detect.
 - **Re-transcribe Last Dictation**:  
-  Easily replay or re-transcribe the last recorded audio at any time directly from NVDA Settings.
+  Re-transcribe the last saved recording directly from NVDA Settings.
 - **Toggle Dictation Mode**:  
   Simple, reliable toggle mode: press once to start recording, speak naturally, and press again to transcribe and insert. Includes a 500ms hardware debounce to prevent accidental double-toggles.
 
@@ -118,8 +118,10 @@ Access preferences via **NVDA Settings (<kbd>NVDA + Ctrl + G</kbd>) &rarr; Wispr
   - **Paste via Clipboard (Instant, Recommended)**: Pastes the entire text block simultaneously.
   - **Copy to Clipboard only (Do not paste)**: Copies transcribed text to the clipboard without modifying active field.
   - **Type character-by-character**: Sends individual keystrokes (legacy mode).
-- **Spoken Language**: Choose between Auto-detect, English, Hindi, Hinglish (Hindi + English), Spanish, French, or German.
-- **Custom Vocabulary**: Enter comma-separated words, acronyms, or names to help Wispr recognize specialized terms.
+- **Spoken Language**: Choose Auto-detect or a supported language, including Polish. The selected language is passed to the recognition service.
+- **Wispr Flow add-on dictionary**: Add words to help recognition and corrections to replace recurring spellings in recognized text. Use F1 for help and CSV to import or export entries. Existing custom vocabulary is included automatically.
+- **Use the Wispr Flow desktop dictionary (read-only)** on Windows: Apply words and spelling corrections from the desktop app when both clients are signed in to the same account. The add-on reads the app's local dictionary during transcription. To use add-on entries from desktop dictation, export CSV and import it in **Dictionary → Import** in the official app.
+- **Save new dictations in the add-on history** on Windows: Enable this to keep up to 20 recordings or 64 MiB of audio on the device. Open history from Settings, or bind **Open Wispr Flow dictation history** in **Input Gestures → Wispr Flow**. The window supports playback, retry, editing, and deletion, and F1 describes the available actions. Retry uses Wispr's recognition service. The history covers dictations recorded by the add-on and stays local.
 - **Play Sound Effects**: Toggle audio beeps/chimes for start, stop, and errors.
 - **Voice Feedback**: Toggle NVDA spoken messages ("Listening...", "Transcribing...").
 - **Automatic Updates**: Toggle startup update checks, or click *Check for Updates Now...* to check anytime.

@@ -28,9 +28,12 @@ from .sound import play_sound
 from .keyboard import paste_text, type_text, set_clipboard_text
 from .recognizer import AudioRecorder
 from .flow_client import FlowClient
+from .history import HistoryFullError
+from .history_dialog import HISTORY_COMMAND, open_history
 from .session_store import SessionStore
 from .auth import AuthManager
 from .updater import check_for_updates
+from .vocabulary import save_entries, saved_entries
 
 if hasattr(config.conf, "spec"):
     config.conf.spec["wisprFlow"] = confspec
@@ -68,6 +71,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self._pending_retry = False
         self._is_retrying = False
         self._last_fail_time = 0.0
+        self._history_open = False
 
         if config.conf.get("wisprFlow", {}).get("autoCheckUpdates", True):
             core.callLater(4000, check_for_updates, False)
@@ -179,6 +183,23 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 pass
         core.callLater(0, _open)
 
+    if sys.platform == "win32":
+        @scriptHandler.script(description=HISTORY_COMMAND, category=scriptCategory)
+        def script_history(self, gesture):
+            def show():
+                if self._history_open:
+                    return
+                self._history_open = True
+                settings = config.conf["wisprFlow"]
+                gui.mainFrame.prePopup()
+                try:
+                    open_history(gui.mainFrame, self.client, settings, saved_entries(settings),
+                                 lambda entries: save_entries(settings, entries))
+                finally:
+                    gui.mainFrame.postPopup()
+                    self._history_open = False
+            core.callLater(0, show)
+
     def start_dictation(self):
         session = self.store.get_session()
         if not session or not session.get("access_token"):
@@ -204,32 +225,35 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         notify("Transcribing...")
 
         wav_path = self.recognizer.stop()
+        backup_made = False
         if wav_path and os.path.isfile(wav_path):
             try:
                 shutil.copy2(wav_path, self._backup_wav_path)
+                backup_made = True
             except Exception:
                 pass
 
         threading.Thread(
             target=self._process_transcription,
-            args=(self._backup_wav_path if os.path.isfile(self._backup_wav_path) else wav_path,),
+            args=(wav_path,),
+            kwargs={"new_recording": True, "remove_temporary": backup_made},
             daemon=True
         ).start()
 
-    def _process_transcription(self, wav_path: str):
+    def _process_transcription(self, wav_path: str, *, new_recording=False, remove_temporary=False):
         if not wav_path or not os.path.isfile(wav_path):
             if config.conf.get("wisprFlow", {}).get("soundFeedback", True):
                 play_sound("error")
             notify("No audio captured.")
             return
 
-        lang = config.conf.get("wisprFlow", {}).get("language", "en")
-        input_method = config.conf.get("wisprFlow", {}).get("inputMethod", "paste")
-        vocab_str = config.conf.get("wisprFlow", {}).get("customVocabulary", "")
-        custom_vocab = [w.strip() for w in vocab_str.split(",") if w.strip()] if vocab_str else None
+        settings = config.conf.get("wisprFlow", {})
+        input_method = settings.get("inputMethod", "paste")
+        history = self.client.history() if new_recording and settings.get("recordHistory", False) else None
+        text = None
 
         try:
-            text = self.client.transcribe(wav_path, language=lang, custom_vocabulary=custom_vocab)
+            text = self.client.transcribe_with_settings(wav_path, settings, notify)
             if text:
                 # SUCCESS! Clear retry state
                 self._pending_retry = False
@@ -266,6 +290,20 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             if config.conf.get("wisprFlow", {}).get("soundFeedback", True):
                 play_sound("error")
             notify("Sorry, your request failed. Press shortcut again to resend.")
+        finally:
+            if history is not None:
+                try:
+                    with open(wav_path, "rb") as audio:
+                        history.add(audio.read(), text or "")
+                except HistoryFullError:
+                    notify("Dictation history is full. Delete an entry to save more recordings.")
+                except OSError:
+                    notify("Could not save the recording to history.")
+            if remove_temporary:
+                try:
+                    os.remove(wav_path)
+                except OSError:
+                    pass
 
     def _deliver_text(self, text: str, input_method: str) -> None:
         if input_method == "clipboard_only":

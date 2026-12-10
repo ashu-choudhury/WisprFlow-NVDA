@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import wave
+from pathlib import Path
 from typing import Optional, List
 
 # Ensure bundled gRPC matching current Python version is on sys.path
@@ -29,9 +30,13 @@ if _current_dir not in sys.path:
     sys.path.insert(0, _current_dir)
 
 from .auth import AuthManager
+from .history import HistoryStore
 from .session_store import SessionStore
 from .wisprflow.client import WisprClient
-from .wisprflow.models import Language, RuntimeRoute, TranscriptionOptions
+from .wisprflow.models import RuntimeRoute, TranscriptionOptions
+from .vocabulary import (
+    apply_corrections, configured_dictionary, get_language, saved_entries, transcription_vocabulary,
+)
 
 
 class FlowClient:
@@ -64,6 +69,12 @@ class FlowClient:
         if session and session.get("access_token"):
             return session["access_token"]
         return ""
+
+    def history(self):
+        account = self._get_user_id()
+        if account and sys.platform == "win32":
+            return HistoryStore(Path(self.store.file_path).parent / "wisprFlow_history", account)
+        return None
 
     def _init_client(self):
         user_id = self._get_user_id()
@@ -126,11 +137,25 @@ class FlowClient:
 
         return segments
 
+    def transcribe_with_settings(self, wav_path, settings, notify):
+        session = self.store.get_session() or {}
+        profile = session.get("user_profile") or {}
+        account_email = profile.get("email") or session.get("email")
+        return self.transcribe(
+            wav_path,
+            language=settings.get("language", "en"),
+            entries=saved_entries(settings),
+            shared_dictionary=configured_dictionary(settings, account_email, notify),
+        )
+
     def transcribe(
         self,
         wav_path_or_bytes,
         language: str = "en",
         custom_vocabulary: Optional[List[str]] = None,
+        *,
+        entries=None,
+        shared_dictionary=None,
     ) -> Optional[str]:
         if not wav_path_or_bytes:
             return None
@@ -138,20 +163,14 @@ class FlowClient:
         if self._wispr_client is None:
             self._init_client()
 
-        lang_map = {
-            "en": Language.EN,
-            "auto": Language.UNSPECIFIED,
-            "es": Language.ES,
-            "fr": Language.FR,
-            "de": Language.DE,
-            "hi": Language.HI,
-            "hi_en": Language.HI_EN,
-        }
-        target_lang = lang_map.get(language.lower(), Language.EN)
+        if entries is None:
+            entries = [(word, "") for word in custom_vocabulary or []]
+        words, starred, corrections = transcription_vocabulary(entries, shared_dictionary)
 
         options = TranscriptionOptions(
-            languages=[target_lang],
-            dictionary=custom_vocabulary or [],
+            languages=[get_language(language)],
+            dictionary=words,
+            starred_dictionary=starred,
         )
 
         segments = self._segment_audio(wav_path_or_bytes)
@@ -169,5 +188,5 @@ class FlowClient:
                 results.append(result.final.strip())
 
         if results:
-            return "\n\n".join(results)
+            return apply_corrections("\n\n".join(results), corrections)
         return None

@@ -76,7 +76,7 @@ class DesktopPreferencesStore:
         """Return a fresh snapshot of the desktop transcription preferences."""
         config = self._read_config()
         user = _required_mapping(config, "prefs", "user")
-        dictionary = self._read_dictionary()
+        dictionary = self.read_dictionary()
 
         return TranscriptionOptions(
             languages=_languages(user),
@@ -111,30 +111,29 @@ class DesktopPreferencesStore:
             )
         return config
 
-    def _read_dictionary(self) -> _DesktopDictionary:
-        if sqlite3 is None:
-            return _DesktopDictionary([], [])
-        uri = f"{self.database_path.resolve().as_uri()}?mode=ro"
+    def account_email(self) -> str:
+        user = _required_mapping(self._read_config(), "prefs", "user")
+        return _optional_string(user, "email") or ""
+
+    def read_dictionary(self) -> _DesktopDictionary:
+        # The personal dictionary sorts last so its exact phrases win over team entries.
+        query = f"""
+            SELECT phrase, replacement, isSnippet, isStarred
+            FROM Dictionary
+            WHERE isDeleted = 0
+            ORDER BY CASE WHEN teamDictionaryId = '{_PERSONAL_DICTIONARY_ID}' THEN 1 ELSE 0 END,
+                modifiedAt, id
+        """
         try:
-            connection = sqlite3.connect(
-                uri,
-                uri=True,
-                timeout=self.sqlite_timeout,
-            )
-            with closing(connection):
-                connection.execute("PRAGMA query_only = ON")
-                rows = connection.execute(
-                    """
-                    SELECT phrase, replacement, isSnippet, isStarred
-                    FROM Dictionary
-                    WHERE isDeleted = 0
-                    ORDER BY
-                        CASE WHEN teamDictionaryId = ? THEN 1 ELSE 0 END,
-                        modifiedAt,
-                        id
-                    """,
-                    (_PERSONAL_DICTIONARY_ID,),
-                ).fetchall()
+            if sqlite3 is not None:
+                uri = f"{self.database_path.resolve().as_uri()}?mode=ro"
+                with closing(sqlite3.connect(uri, uri=True, timeout=self.sqlite_timeout)) as connection:
+                    rows = connection.execute(query).fetchall()
+            elif sys.platform == "win32":
+                from wisprflow.windows_sqlite import read_dictionary_rows
+                rows = read_dictionary_rows(self.database_path, query, self.sqlite_timeout)
+            else:
+                raise RuntimeError("SQLite is unavailable")
         except Exception as exc:
             raise DesktopPreferencesError(
                 f"Cannot read Wispr Flow dictionary at {self.database_path}: {exc}"
@@ -149,7 +148,7 @@ class DesktopPreferencesStore:
             normalized_replacement = (
                 replacement if isinstance(replacement, str) and replacement else None
             )
-            entries[phrase] = _DictionaryEntry(
+            entries[phrase.casefold()] = _DictionaryEntry(
                 phrase=phrase,
                 replacement=normalized_replacement,
                 is_snippet=bool(is_snippet),

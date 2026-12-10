@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from pathlib import Path
-from typing import overload
+from typing import TypeAlias, overload
 
 from wisprflow.audio import normalized_audio
 from wisprflow.audio_input import AudioInput
@@ -23,7 +23,7 @@ from wisprflow.models import (
 from wisprflow.protocol import decode_responses, encode_requests
 from wisprflow.transport import GrpcTransport, Transport
 
-type AudioSource = str | Path | bytes | AudioInput
+AudioSource: TypeAlias = str | Path | bytes | AudioInput
 
 
 class WisprClient:
